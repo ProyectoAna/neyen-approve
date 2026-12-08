@@ -1,10 +1,22 @@
 // NEYĒN Brain · approval page. Public values only (project URL + publishable key are designed to be visible).
 // Who may approve is decided on the server: brain-api /ana/* checks Ana's Auth user id and confirmed email.
 // Login = 6-digit email code (no tokens in URLs, no redirects). Session lives in memory only: closing the tab signs out.
+// Exception (v2.4 draft, consent mode only): after Ana decides, the browser goes back to the OAuth client (chatgpt.com only).
 "use strict";
 const SUPABASE_URL = "https://gsmtzdramqzcqdywboro.supabase.co";
 const PUBLISHABLE_KEY = "sb_publishable_RgvJSpceqRsmzhZpmcUsLg_ObGRl7fY";
 const API = SUPABASE_URL + "/functions/v1/brain-api/ana";
+
+// ---------- v2.4 DRAFT: OAuth consent mode (page /oauth/consent/, for ChatGPT read-only access) ----------
+// Supabase Auth's OAuth server sends Ana here with ?authorization_id=…; she signs in with her email code and decides.
+// brain-api still enforces everything server-side (client_id, Ana's user id, read-only); this page is the human step.
+const CONSENT = document.body.dataset.mode === "consent";
+const EXPECTED_CLIENT_ID = ""; // public OAuth client id of "ChatGPT · NEYĒN Brain"; filled in only at activation. Empty = consent disabled.
+const ALLOWED_REDIRECT_HOSTS = ["chatgpt.com"]; // where Ana's browser may be sent back after deciding
+const AUTH_ID = (() => {
+  const v = new URLSearchParams(location.search).get("authorization_id") || "";
+  return /^[A-Za-z0-9_-]{1,200}$/.test(v) ? v : "";
+})();
 
 const memory = new Map();
 const memoryStorage = { getItem: (k) => (memory.has(k) ? memory.get(k) : null), setItem: (k, v) => { memory.set(k, v); }, removeItem: (k) => { memory.delete(k); } };
@@ -57,7 +69,7 @@ function showCode(message) {
     const { error } = await sb.auth.verifyOtp({ email: pendingEmail, token, type: "email" });
     btn.disabled = false;
     if (error) return showCode("Código incorrecto o caducado. Pide otro si hace falta.");
-    showPending();
+    if (CONSENT) showConsent(); else showPending();
   };
   app.append(el("label", { for: "code", text: "Código" }), input, el("div", { class: "actions" }, btn, back));
 }
@@ -153,4 +165,62 @@ function card(i) {
   return c;
 }
 
-showEmail();
+// ---------- consent mode ----------
+function safeRedirect(url) {
+  try { const u = new URL(url); if (u.protocol === "https:" && ALLOWED_REDIRECT_HOSTS.includes(u.hostname)) return u.href; } catch { /* not a URL */ }
+  return null;
+}
+
+async function finishAndGo(url, okText) {
+  const target = safeRedirect(url);
+  await sb.auth.signOut(); memory.clear();
+  clear();
+  if (!target) { app.append(note("La respuesta pedía volver a una dirección no permitida. No te he redirigido.")); return; }
+  app.append(note(okText + " Volviendo a ChatGPT…"));
+  location.assign(target);
+}
+
+async function showConsent() {
+  clear();
+  if (!EXPECTED_CLIENT_ID) { app.append(note("El permiso para apps todavía no está activado.")); return; }
+  if (!AUTH_ID) { app.append(note("Falta la solicitud de permiso. Vuelve a ChatGPT y empieza de nuevo.")); return; }
+  app.append(note("Cargando la solicitud…"));
+  const { data: d, error } = await sb.auth.oauth.getAuthorizationDetails(AUTH_ID);
+  clear();
+  if (error || !d) { app.append(note("La solicitud no es válida o ha caducado. Vuelve a ChatGPT y empieza de nuevo.")); return; }
+  // Already granted earlier: Supabase returns only a redirect URL.
+  if (!("authorization_id" in d)) return finishAndGo(d.redirect_url, "Ya habías dado este permiso.");
+  const clientId = (d.client && (d.client.client_id || d.client.id)) || "";
+  const no = el("button", { class: "no", text: "Rechazar" });
+  no.onclick = async () => {
+    no.disabled = true;
+    const { data, error: e } = await sb.auth.oauth.denyAuthorization(AUTH_ID);
+    if (e || !data) { clear(); app.append(note("No se pudo registrar el rechazo. No se ha dado ningún permiso.")); return; }
+    finishAndGo(data.redirect_url, "Permiso rechazado.");
+  };
+  if (clientId !== EXPECTED_CLIENT_ID) {
+    app.append(note("Esta solicitud viene de una app que no es la autorizada para el cerebro. No la permitas."), el("div", { class: "actions" }, no));
+    return;
+  }
+  let host = "";
+  try { host = new URL(d.redirect_uri).hostname; } catch { /* shown as empty */ }
+  const yes = el("button", { class: "ok", text: "Permitir lectura" });
+  yes.onclick = async () => {
+    if (!confirm("¿Permitir que " + ((d.client && d.client.name) || "esta app") + " lea el cerebro?")) return;
+    yes.disabled = true; no.disabled = true;
+    const { data, error: e } = await sb.auth.oauth.approveAuthorization(AUTH_ID);
+    if (e || !data) { clear(); app.append(note("No se pudo dar el permiso. Vuelve a ChatGPT e inténtalo de nuevo.")); return; }
+    finishAndGo(data.redirect_url, "Permiso dado.");
+  };
+  app.append(el("div", { class: "card" },
+    el("p", { class: "title", text: ((d.client && d.client.name) || "Una app") + " quiere LEER el cerebro de NEYĒN" }),
+    el("div", { class: "body", text:
+      "Podrá: buscar y leer entradas y hilos, con su identificador, estado y fuente.\n" +
+      "No podrá: escribir, proponer, aprobar ni rechazar nada, ni ver lo marcado como sensible o archivado.\n" +
+      "Cada lectura queda registrada. Puedes retirar el permiso cuando quieras." }),
+    el("div", { class: "meta", text: "Volverá a: " + (host || "(desconocido)") + (d.scope ? " · Datos de la cuenta solicitados: " + d.scope : "") }),
+    el("div", { class: "actions" }, yes, no)));
+}
+
+if (CONSENT && !AUTH_ID) { clear(); app.append(note("Falta la solicitud de permiso. Vuelve a ChatGPT y empieza de nuevo.")); }
+else showEmail();
