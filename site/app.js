@@ -87,7 +87,9 @@ async function call(path, opts = {}) {
   return j;
 }
 
-async function signOut(message) { await sb.auth.signOut(); memory.clear(); showEmail(message); }
+// scope 'local' (v2.4 r2, Perplexity review): end only this page's session; a global sign-out would also cut
+// any permission Ana gave to an app. Withdrawing app access is a separate, explicit step.
+async function signOut(message) { await sb.auth.signOut({ scope: "local" }); memory.clear(); showEmail(message); }
 
 async function showPending(message) {
   clear();
@@ -173,7 +175,7 @@ function safeRedirect(url) {
 
 async function finishAndGo(url, okText) {
   const target = safeRedirect(url);
-  await sb.auth.signOut(); memory.clear();
+  await sb.auth.signOut({ scope: "local" }); memory.clear(); // local: must not revoke the permission just given
   clear();
   if (!target) { app.append(note("La respuesta pedía volver a una dirección no permitida. No te he redirigido.")); return; }
   app.append(note(okText + " Volviendo a ChatGPT…"));
@@ -215,9 +217,10 @@ async function showConsent() {
   app.append(el("div", { class: "card" },
     el("p", { class: "title", text: ((d.client && d.client.name) || "Una app") + " quiere LEER el cerebro de NEYĒN" }),
     el("div", { class: "body", text:
-      "Podrá: buscar y leer entradas y hilos, con su identificador, estado y fuente.\n" +
-      "No podrá: escribir, proponer, aprobar ni rechazar nada, ni ver lo marcado como sensible o archivado.\n" +
-      "Cada lectura queda registrada. Puedes retirar el permiso cuando quieras." }),
+      "Podrá: buscar y leer entradas y hilos del cerebro, con su identificador, estado y fuente.\n" +
+      "No podrá: escribir, proponer, aprobar ni rechazar nada en el cerebro, ni ver lo marcado como sensible o archivado.\n" +
+      "No tendrá acceso a tus otros datos de NEYĒN (perfil, diario, ajustes): su permiso no sirve fuera del cerebro.\n" +
+      "Cada lectura queda registrada. Para retirarlo, sigue los pasos de «Cómo retirar el acceso»." }),
     el("div", { class: "meta", text: "Volverá a: " + (host || "(desconocido)") + (d.scope ? " · Datos de la cuenta solicitados: " + d.scope : "") }),
     el("div", { class: "actions" }, yes, no)));
 }
